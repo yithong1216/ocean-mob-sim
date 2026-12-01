@@ -121,6 +121,29 @@ function uwStepBody(B, dt, t) {
   dq.set(B.w.x * dt * 0.5, B.w.y * dt * 0.5, B.w.z * dt * 0.5, 0).multiply(B.q);
   B.q.set(B.q.x + dq.x, B.q.y + dq.y, B.q.z + dq.z, B.q.w + dq.w).normalize();
 }
+// time-lapse: tilt the body to the local surface and find the height where its buoyancy carries its weight
+const _ugQ = new THREE.Quaternion(), _ugUp = new THREE.Vector3(), _ugN = new THREE.Vector3(), _ugR = new THREE.Vector3();
+function uwFloatQuasiStatic(B) {
+  const s0 = B.ps && B.ps[0];
+  if (!s0) return;
+  _ugUp.set(0, 1, 0).applyQuaternion(B.q);
+  _ugN.set(-clamp(s0.sx, -0.35, 0.35), 1, -clamp(s0.sz, -0.35, 0.35)).normalize();
+  B.q.premultiply(_ugQ.setFromUnitVectors(_ugUp, _ugN)).normalize();
+  const E = B.elems.filter(e => e.V > 0).map(e => {
+    const s = B.ps[e.k];
+    _ugR.copy(e.local).applyQuaternion(B.q);
+    const h = s.h + clamp(s.sx, -0.35, 0.35) * (B.pos.x + _ugR.x - B.qx[e.k]) + clamp(s.sz, -0.35, 0.35) * (B.pos.z + _ugR.z - B.qz[e.k]);
+    return { d: h - _ugR.y, r: e.r, V: e.V };
+  });
+  let lo = s0.h - 4, hi = s0.h + 4;
+  for (let it = 0; it < 32; it++) {
+    const y = (lo + hi) / 2;
+    const b = E.reduce((sum, e) => sum + RHO * e.V * capFraction(e.d - y, e.r), 0);
+    if (b > B.mass) lo = y; else hi = y;
+  }
+  B.pos.y = (lo + hi) / 2;
+  B.vel.set(sea.current.x, 0, sea.current.z); B.w.set(0, 0, 0);
+}
 function uwPlaceBody(B, x, z, yaw = Math.random() * 6.28) {
   B.pos.set(x, B.y0 ?? 0, z); B.vel.set(0, 0, 0); B.w.set(0, 0, 0);
   B.q.setFromAxisAngle(_ug.v.set(0, 1, 0), yaw);
@@ -504,14 +527,19 @@ HOOKS.update.push(dt => {
   if (!uwGearPlaced && people.length) { uwRegroupGear(); uwGearPlaced = true; uwGearFrames = 0; }
   // read this frame's probe samples (queried last frame)
   for (const B of uwFloaters) B.ps = B.probes.map((_, k) => probe(B.probeBase + k));
-  uwGearPhys += dt;
-  let steps = 0, tSub = simTime - uwGearPhys;
   const live = uwGearFrames > 2;
-  while (uwGearPhys >= PHYS_DT && steps < 12) {
-    if (live) for (const B of uwFloaters) if (uwGearShown(B)) uwStepBody(B, PHYS_DT, tSub);
-    uwGearPhys -= PHYS_DT; tSub += PHYS_DT; steps++;
+  if (TIMELAPSE.A > 1) {                     // time-lapse: floating equilibrium on this frame's surface
+    uwGearPhys = 0;
+    if (live) for (const B of uwFloaters) if (uwGearShown(B)) uwFloatQuasiStatic(B);
+  } else {
+    uwGearPhys += dt;
+    let steps = 0, tSub = waveTime - uwGearPhys;
+    while (uwGearPhys >= PHYS_DT && steps < 12) {
+      if (live) for (const B of uwFloaters) if (uwGearShown(B)) uwStepBody(B, PHYS_DT, tSub);
+      uwGearPhys -= PHYS_DT; tSub += PHYS_DT; steps++;
+    }
+    if (steps === 12) uwGearPhys = 0;
   }
-  if (steps === 12) uwGearPhys = 0;
   for (const B of uwFloaters) { B.root.visible = uwGearShown(B); uwPostBody(B); }
 
   // lifebuoy SOLAS light (~60 flashes/min) and raft canopy light (steady at night)

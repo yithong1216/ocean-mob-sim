@@ -1,13 +1,34 @@
 // ============================================================================
 // People overboard
 // ============================================================================
-// Floating posture in a lifejacket: body inclined ~50 deg back, head up, arms sculling near the surface,
-// legs hanging down-forward. Directions are in the body frame at equilibrium (+z = facing, y = up).
-const LEAN = 0.85;
-const AIMS = {
-  Head: [0, 0.94, -0.34], LeftArm: [0.82, -0.18, 0.38], LeftForeArm: [0.5, -0.12, 0.86], LeftHand: [0.45, -0.2, 0.87],
-  LeftUpLeg: [0.13, -0.8, 0.58], LeftLeg: [0.06, -0.97, 0.22], LeftFoot: [0.0, -0.45, 0.89],
+// Floating postures, one per leeway category of the drift model (USCG person-in-water classes). lean: pitch of the
+// hips about the left axis (+ = backwards); aim directions are in the body frame at equilibrium (+z = facing,
+// y = up, +x = left). pfd: buoyancy of the jacket at the collar (m^3; 0 = no jacket); suit: extra buoyancy of the
+// garment spread over legs and torso (m^3); outfit: garment colour; scull / tread: limb motion amplitude.
+const POSTURES = {
+  // sitting back in a type I/II lifejacket (~150 N): inclined ~50 deg back, head up, legs down-forward
+  sit: { lean: 0.85, head: [0, 0.94, -0.34], pfd: 0.011, suit: 0, scull: 1, tread: 1, aims: {
+    Arm: [0.82, -0.18, 0.38], ForeArm: [0.5, -0.12, 0.86], Hand: [0.45, -0.2, 0.87],
+    UpLeg: [0.13, -0.8, 0.58], Leg: [0.06, -0.97, 0.22], Foot: [0.0, -0.45, 0.89] } },
+  // upright in a type III buoyancy aid (~70 N): treading water, head just clear
+  vertical: { lean: 0.22, head: [0, 0.99, -0.12], pfd: 0.007, suit: 0, scull: 1.3, tread: 2.5, aims: {
+    Arm: [0.85, -0.3, 0.43], ForeArm: [0.55, -0.15, 0.82], Hand: [0.5, -0.2, 0.84],
+    UpLeg: [0.1, -0.98, 0.16], Leg: [0.04, -0.99, 0.1], Foot: [0.0, -0.5, 0.87] } },
+  // survival (immersion) suit, face up: almost flat on the back, legs up at the surface, arms out
+  survival: { lean: 1.36, head: [0, 0.32, -0.95], pfd: 0.011, suit: 0.012, outfit: 0xff5a14, scull: 0.3, tread: 0.2, aims: {
+    Arm: [0.9, -0.1, -0.42], ForeArm: [0.85, -0.08, 0.2], Hand: [0.8, -0.1, 0.25],
+    UpLeg: [0.12, -0.2, 0.97], Leg: [0.06, -0.15, 0.99], Foot: [0.0, 0.75, 0.66] } },
+  // scuba suit with the BCD inflated, face up: on the back, fins lower than in a survival suit
+  scuba: { lean: 1.2, head: [0, 0.45, -0.89], pfd: 0.012, pfdColor: 0x1d2024, suit: 0.004, outfit: 0x1a1c20, scull: 0.3, tread: 0.6, aims: {
+    Arm: [0.72, -0.4, -0.56], ForeArm: [0.6, -0.55, -0.1], Hand: [0.55, -0.6, -0.05],
+    UpLeg: [0.1, -0.5, 0.86], Leg: [0.06, -0.55, 0.83], Foot: [0.0, -0.3, 0.95] } },
+  // deceased, face down without a jacket: back at the surface, head, arms and legs hanging down
+  facedown: { lean: -1.45, head: [0, -0.6, 0.8], pfd: 0, suit: 0, scull: 0, tread: 0, aims: {
+    Arm: [0.3, -0.94, 0.15], ForeArm: [0.12, -0.98, 0.15], Hand: [0.08, -0.99, 0.1],
+    UpLeg: [0.1, -0.45, -0.89], Leg: [0.07, -0.6, -0.8], Foot: [0.0, -0.95, -0.3] } },
 };
+// which posture the next person takes (the drift model maps the leeway category onto it)
+let personPosture = () => 'sit';
 const MODEL_DEFS = [
   { file: 'readyplayer.me.glb', prefix: '', height: 1.8, mass: [80, 96], wet: { Wolf3D_Skin: 0.85, Wolf3D_Body: 0.85 } },
   // single material whose hair cards rely on the texture alpha; the asset also ships with metalness 0.5
@@ -51,8 +72,8 @@ function buildRig(model, prefix) {
   chain('Head', 'HeadTop_End');
   return rig;
 }
-const leanQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -LEAN);
 function solvePose(rig) {
+  const leanQ = rig.leanQ;
   for (const b of rig.bones) {
     const I = rig.info.get(b);
     const pa = I.parentBone ? rig.info.get(I.parentBone).accum : IDQ;
@@ -74,15 +95,15 @@ function setAims(P, t) {
     for (const key of ['Arm', 'ForeArm', 'Hand', 'UpLeg', 'Leg', 'Foot']) {
       const b = P.rig.byName(side + key);
       if (!b) continue;
-      const a = AIMS['Left' + key];
+      const a = P.post.aims[key], sc = P.post.scull;
       const v = P.aimVecs.get(b) || new THREE.Vector3();
       v.set(a[0] * sx, a[1], a[2]);
       if (key === 'Arm' || key === 'ForeArm' || key === 'Hand') {
         const ph = t * P.scullW + P.scullPh + (key === 'Arm' ? 0 : 0.9);
-        v.applyAxisAngle(_v2.set(0, 1, 0), sx * 0.22 * Math.sin(ph) * (key === 'Arm' ? 1 : 1.4));
-        v.y += 0.06 * Math.sin(ph * 2);
+        v.applyAxisAngle(_v2.set(0, 1, 0), sx * 0.22 * sc * Math.sin(ph) * (key === 'Arm' ? 1 : 1.4));
+        v.y += 0.06 * sc * Math.sin(ph * 2);
       } else if (key === 'UpLeg' || key === 'Leg') {
-        v.z += 0.08 * Math.sin(t * 0.7 + P.scullPh + (sx > 0 ? 0 : 2.1));   // slow treading
+        v.z += 0.08 * P.post.tread * Math.sin(t * 0.7 * (P.post.tread > 1.5 ? 2 : 1) + P.scullPh + (sx > 0 ? 0 : 2.1));   // treading
       }
       v.normalize();
       P.aimVecs.set(b, v);
@@ -90,7 +111,7 @@ function setAims(P, t) {
     }
   }
   const head = P.rig.byName('Head');
-  if (head) P.rig.aims.set(head, new THREE.Vector3(...AIMS.Head).applyAxisAngle(_v2.set(0, 1, 0), P.headYaw).normalize());
+  if (head) P.rig.aims.set(head, new THREE.Vector3(...P.post.head).applyAxisAngle(_v2.set(0, 1, 0), P.headYaw * (P.post.scull > 0 ? 1 : 0.2)).normalize());
 }
 
 // --- inflated lifejacket built around the posed torso
@@ -200,8 +221,8 @@ const GLOW_TEX = (() => {
 })();
 const PROBE_GEO = new THREE.SphereGeometry(0.04, 10, 8);
 
-function createPerson(tpl) {
-  const def = tpl.def;
+function createPerson(tpl, postureKey = 'sit', keep = {}) {
+  const def = tpl.def, post = POSTURES[postureKey] || POSTURES.sit;
   const root = new THREE.Group();          // physics body frame (origin = centre of mass)
   const poseRoot = new THREE.Group();      // body frame offset so the COM sits at the origin
   root.add(poseRoot);
@@ -220,7 +241,8 @@ function createPerson(tpl) {
     o.material = [].concat(o.material).map(m => {
       const c = m.clone();
       const dark = def.wet[m.name] ?? (/Skin|Body|Ch03/.test(m.name) ? 0.8 : 0.5);
-      if (/Outfit_Top/.test(m.name)) c.color.multiply(new THREE.Color(pick([0xffffff, 0x8899cc, 0x666666, 0xcc7777, 0x77aa88])));
+      if (post.outfit !== undefined && /Outfit|Footwear/.test(m.name)) c.color.set(post.outfit);   // survival / scuba suit
+      else if (/Outfit_Top/.test(m.name)) c.color.multiply(new THREE.Color(keep.shirt ?? (keep.shirt = pick([0xffffff, 0x8899cc, 0x666666, 0xcc7777, 0x77aa88]))));
       if (def.alphaTest !== undefined) c.alphaTest = def.alphaTest;
       if (def.metalness !== undefined) c.metalness = def.metalness;
       const cls = /Beard|Hair/.test(m.name) ? 3 : /Outfit/.test(m.name) ? 5 : /Wolf3D_Body/.test(m.name) ? 4 : /Skin|Eye|Teeth/.test(m.name) ? 2 : 7;
@@ -231,38 +253,50 @@ function createPerson(tpl) {
   });
   const P = {
     root, poseRoot, model, mats, wetU, rig: buildRig(holder, def.prefix), aimVecs: new Map(),
-    scullW: rand(1.6, 2.4), scullPh: Math.random() * 6.28, headYaw: rand(-0.4, 0.4), strobePh: Math.random(),
-    mass: rand(def.mass[0], def.mass[1]),
+    tpl, posture: postureKey, post, shirt: keep.shirt,
+    scullW: keep.scullW ?? rand(1.6, 2.4), scullPh: keep.scullPh ?? Math.random() * 6.28, headYaw: keep.headYaw ?? rand(-0.4, 0.4),
+    strobePh: keep.strobePh ?? Math.random(),
+    mass: keep.mass ?? rand(def.mass[0], def.mass[1]),
     pos: new THREE.Vector3(), vel: new THREE.Vector3(), w: new THREE.Vector3(),
     q: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * Math.PI * 2),
   };
   P.headBones = [P.rig.byName('Head'), P.rig.byName('HeadTop_End') || P.rig.byName('Head')];
+  P.rig.leanQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -post.lean);
   setAims(P, 0);
   solvePose(P.rig);
   holder.updateMatrixWorld(true);
 
-  // lifejacket
-  const jk = buildJacket(P.rig, pick(PFD_COLORS));
-  jk.group.traverse(o => { if (o.isMesh) o.layers.enable(PEOPLE_LAYER); });
-  jk.materials.forEach((m, k) => { makeWet(m, wetU, 0.92, k === 2 ? 5 : 6); mats.push(m); });
-  poseRoot.add(jk.group);
-  P.bulbMat = jk.bulbMat;
+  // lifejacket (or buoyancy compensator); none for the face-down posture
+  P.pfdColor = keep.pfdColor ?? pick(PFD_COLORS);
   P.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW_TEX, color: 0xfff6e0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
-  P.glow.position.copy(jk.bulb.position); P.glow.scale.setScalar(0.35);
-  poseRoot.add(P.glow);
+  P.glow.scale.setScalar(0.35);
   mats.push(P.glow.material);
+  P.jacket = null;
+  if (post.pfd > 0) {
+    const jk = buildJacket(P.rig, post.pfdColor ?? P.pfdColor);
+    jk.group.traverse(o => { if (o.isMesh) o.layers.enable(PEOPLE_LAYER); });
+    jk.materials.forEach((m, k) => { makeWet(m, wetU, 0.92, k === 2 ? 5 : 6); mats.push(m); });
+    poseRoot.add(jk.group);
+    P.jacket = jk.group;
+    P.bulbMat = jk.bulbMat;
+    P.glow.position.copy(jk.bulb.position);
+    poseRoot.add(P.glow);
+  } else {
+    P.bulbMat = new THREE.MeshStandardMaterial();      // no jacket light: an unused stand-in keeps the loop simple
+    mats.push(P.bulbMat);
+  }
 
   // buoyancy probes from the posed skeleton (volumes scaled with body mass; ~150 N inflated jacket at the chest/collar)
   const bp = n => { const b = P.rig.byName(n); return b ? b.getWorldPosition(new THREE.Vector3()) : null; };
   const mid = (a, b) => bp(a).add(bp(b)).multiplyScalar(0.5);
   const headTop = bp('HeadTop_End') || bp('Head').add(new THREE.Vector3(0, 0.18, 0));
-  const vs = P.mass / 88;
+  const vs = P.mass / 88, su = post.suit;        // body volumes scale with mass; a suit adds its own buoyancy
   const list = [
-    [bp('Head').lerp(headTop, 0.45), 0.105, 0.0055 * vs], [bp('Neck'), 0.12, 0.011], [bp('Spine2'), 0.17, 0.030 * vs],
-    [bp('Spine'), 0.15, 0.020 * vs], [bp('Hips'), 0.15, 0.017 * vs],
-    [mid('LeftUpLeg', 'LeftLeg'), 0.085, 0.0055 * vs], [mid('RightUpLeg', 'RightLeg'), 0.085, 0.0055 * vs],
-    [mid('LeftLeg', 'LeftFoot'), 0.06, 0.0035 * vs], [mid('RightLeg', 'RightFoot'), 0.06, 0.0035 * vs],
-    [bp('LeftForeArm'), 0.045, 0.0012 * vs], [bp('RightForeArm'), 0.045, 0.0012 * vs],
+    [bp('Head').lerp(headTop, 0.45), 0.105, 0.0055 * vs], [bp('Neck'), 0.12, Math.max(post.pfd, 0.0015)],
+    [bp('Spine2'), 0.17, 0.030 * vs + 0.15 * su], [bp('Spine'), 0.15, 0.020 * vs + 0.12 * su], [bp('Hips'), 0.15, 0.017 * vs + 0.12 * su],
+    [mid('LeftUpLeg', 'LeftLeg'), 0.085, 0.0055 * vs + 0.13 * su], [mid('RightUpLeg', 'RightLeg'), 0.085, 0.0055 * vs + 0.13 * su],
+    [mid('LeftLeg', 'LeftFoot'), 0.06, 0.0035 * vs + 0.1 * su], [mid('RightLeg', 'RightFoot'), 0.06, 0.0035 * vs + 0.1 * su],
+    [bp('LeftForeArm'), 0.045, 0.0012 * vs + 0.025 * su], [bp('RightForeArm'), 0.045, 0.0012 * vs + 0.025 * su],
   ];
   // equilibrium: water level where buoyancy = weight, then put the COM a little below the centre of buoyancy
   const buoy = y => list.reduce((s, [p, r, V]) => s + RHO * V * capFraction(y - p.y, r), 0);
@@ -305,7 +339,7 @@ function freeSpot(cx, cz, placed, out) {
 }
 function addPerson() {
   if (!templates.length) return;
-  const P = createPerson(templates[people.length % templates.length]);
+  const P = createPerson(templates[people.length % templates.length], personPosture(people.length));
   const c = groupCentroid(new THREE.Vector3());
   freeSpot(c.x, c.z, people.map(Q => Q.pos), P.pos);
   scene.add(P.root);
@@ -315,6 +349,18 @@ function removePerson() {
   const P = people.pop();
   scene.remove(P.root);
   P.mats.forEach(m => m.dispose());
+}
+// change a person's posture in place: the same object (position, velocity, drift state) gets a new body
+function rebuildPerson(P, postureKey) {
+  const N = createPerson(P.tpl, postureKey, { mass: P.mass, pfdColor: P.pfdColor, shirt: P.shirt, scullW: P.scullW, scullPh: P.scullPh, headYaw: P.headYaw, strobePh: P.strobePh });
+  scene.remove(P.root);
+  P.mats.forEach(m => m.dispose());
+  if (P.jacket) P.jacket.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
+  for (const k of ['root', 'poseRoot', 'model', 'mats', 'wetU', 'rig', 'aimVecs', 'tpl', 'posture', 'post', 'headBones', 'pfdColor',
+    'glow', 'jacket', 'bulbMat', 'probes', 'Vtot', 'depth', 'frac', 'sub', 'ix', 'iy', 'probeGroup', 'probeMats']) P[k] = N[k];
+  P.w.set(0, 0, 0);
+  P.root.position.copy(P.pos); P.root.quaternion.copy(P.q);
+  scene.add(P.root);
 }
 function setPeopleCount(n) {
   n = clamp(Math.round(n), 0, MAX_PEOPLE);
@@ -347,10 +393,43 @@ function writeQueries() {
   });
   queryData[CAM_PROBE * 4] = camera.position.x; queryData[CAM_PROBE * 4 + 1] = camera.position.z;
 }
+// time-lapse: the surface changes faster than the body could be integrated in real time, so the body is set in its
+// floating equilibrium on this frame's surface: its up axis on the local surface normal and its height where the
+// buoyancy of the probe spheres carries the weight. Its horizontal motion is the mean drift (moved by the drift model).
+function floatQuasiStatic(P, pi) {
+  const base = pi * PROBES_PER, sc = probe(base + PROBES_PER - 1);
+  _up.set(0, 1, 0).applyQuaternion(P.q);
+  _n.set(-sc.sx, 1, -sc.sz).normalize();
+  P.q.premultiply(_dq.setFromUnitVectors(_up, _n)).normalize();
+  const D = P.qsD || (P.qsD = new Float64Array(P.probes.length));
+  P.probes.forEach((pr, i) => {
+    const s = probe(base + i);
+    _r.copy(pr.local).applyQuaternion(P.q);
+    D[i] = s.h + s.sx * (P.pos.x + _r.x - pr.sx0) + s.sz * (P.pos.z + _r.z - pr.sz0) - _r.y;   // surface above the COM level
+  });
+  const buoy = y => P.probes.reduce((sum, pr, i) => sum + RHO * pr.V * capFraction(D[i] - y, pr.r), 0);
+  let lo = sc.h - 4, hi = sc.h + 4;
+  for (let it = 0; it < 32; it++) { const y = (lo + hi) / 2; if (buoy(y) > P.mass) lo = y; else hi = y; }
+  P.pos.y = (lo + hi) / 2;
+  let Vsub = 0;
+  P.probes.forEach((pr, i) => { const d = D[i] - P.pos.y; P.depth[i] = Math.max(0, d); P.frac[i] = capFraction(d, pr.r); Vsub += pr.V * P.frac[i]; });
+  P.sub = Vsub / P.Vtot;
+  P.vel.set(P.drift ? P.drift.x : sea.current.x, 0, P.drift ? P.drift.z : sea.current.z);
+  P.w.set(0, 0, 0);
+  // the people still keep their distance
+  for (const Q of people) {
+    if (Q === P) continue;
+    const dx = P.pos.x - Q.pos.x, dz = P.pos.z - Q.pos.z, d = Math.hypot(dx, dz);
+    if (d < 1.4 && d > 1e-4) { const k = (1.4 - d) * 0.25 / d; P.pos.x += dx * k; P.pos.z += dz * k; }
+  }
+}
 function stepPerson(P, pi, dt, t) {
   const m = P.mass, base = pi * PROBES_PER, kp = sea.kp, dts = t - probeTime;
   _F.set(0, -m * G, 0); _T.set(0, 0, 0);
   let Vsub = 0;
+  // mean water velocity the body is dragged towards (a drift model may set P.drift and P.windage per person)
+  const wvx = P.drift ? P.drift.x : sea.current.x, wvz = P.drift ? P.drift.z : sea.current.z;
+  const windage = P.windage ?? 1;
   P.probes.forEach((pr, i) => {
     const s = probe(base + i);
     _r.copy(pr.local).applyQuaternion(P.q);
@@ -366,13 +445,13 @@ function stepPerson(P, pi, dt, t) {
     let fx = 0, fy = RHO * G * vol, fz = 0;
     if (frac > 0) {
       const dec = Math.exp(-kp * P.depth[i]);
-      const rx = _pv.x - (s.vx * dec + sea.current.x), ry = _pv.y - s.vy * dec, rz = _pv.z - (s.vz * dec + sea.current.z);
+      const rx = _pv.x - (s.vx * dec + wvx), ry = _pv.y - s.vy * dec, rz = _pv.z - (s.vz * dec + wvz);
       const c = (0.5 * RHO * CD * pr.area * Math.hypot(rx, ry, rz) + C_LIN) * frac;
       fx -= c * rx; fy -= c * ry; fz -= c * rz;
     }
     if (frac < 1) {
       const ax = sea.wind.x - _pv.x, az = sea.wind.z - _pv.z;
-      const c = 0.5 * RHO_AIR * 1.1 * pr.area * (1 - frac) * Math.hypot(ax, az);
+      const c = 0.5 * RHO_AIR * 1.1 * pr.area * (1 - frac) * Math.hypot(ax, az) * windage;
       fx += c * ax; fz += c * az;
     }
     _F.x += fx; _F.y += fy; _F.z += fz;

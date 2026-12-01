@@ -23,20 +23,29 @@ function update(dtReal) {
   if (skyDirty) updateSky();
   const dt = params.paused ? 0 : dtReal * params.timeScale;
   simTime += dt;
+  for (const h of HOOKS.preUpdate) h(dt, dtReal);
+  const dtSea = dt * TIMELAPSE.A;            // the sea clock runs A times faster in time-lapse
+  waveTime += dtSea;
   oceanU.uFoamP.value.set(0.36 + 0.12 * params.foam, 2.5, 1, 1);
 
-  simulateWaves(simTime);
+  simulateWaves(waveTime);
   writeQueries();
-  runProbes(simTime);
+  runProbes(waveTime);
 
-  // physics substeps on the sampled surface
-  physAcc += dt;
-  let steps = 0, tSub = simTime - physAcc;
-  while (physAcc >= PHYS_DT && steps < 12) {
-    people.forEach((P, i) => stepPerson(P, i, PHYS_DT, tSub));
-    physAcc -= PHYS_DT; tSub += PHYS_DT; steps++;
+  // physics substeps on the sampled surface; in time-lapse the surface changes faster than the bodies could be
+  // integrated in real time, so each body is set in its floating equilibrium on this frame's surface instead
+  if (TIMELAPSE.A > 1) {
+    physAcc = 0;
+    people.forEach((P, i) => floatQuasiStatic(P, i));
+  } else {
+    physAcc += dt;
+    let steps = 0, tSub = waveTime - physAcc;
+    while (physAcc >= PHYS_DT && steps < 12) {
+      people.forEach((P, i) => stepPerson(P, i, PHYS_DT, tSub));
+      physAcc -= PHYS_DT; tSub += PHYS_DT; steps++;
+    }
+    if (steps === 12) physAcc = 0;
   }
-  if (steps === 12) physAcc = 0;
 
   // people visuals: pose (sculling arms), waterline plane for the wet shader, foam injection, strobes
   const fp = foamUpdMat.uniforms.uPeople.value;
@@ -57,7 +66,7 @@ function update(dtReal) {
     if (params.showProbes) P.probeMats.forEach((m, k) => m.color.setRGB(1 - P.frac[k], 0.25 + 0.6 * P.frac[k], P.frac[k]));
   });
   foamUpdMat.uniforms.uPeopleCount.value = people.length;
-  if (dt > 0) updateFoam(dt);
+  if (dt > 0) updateFoam(dtSea);
   oceanU.uFoamWorld.value = foamSrc.texture;
   for (const h of HOOKS.update) h(dt, dtReal);
 
@@ -66,8 +75,8 @@ function update(dtReal) {
   else {
     if (params.followGroup && people.length) {
       prevTarget.copy(controls.target);
-      groupCentroid(centroid);
-      controls.target.lerp(centroid, 1 - Math.exp(-dtReal * 0.8));
+      const rate = (cameraFollow && cameraFollow(centroid)) || (groupCentroid(centroid), 0.8);
+      controls.target.lerp(centroid, 1 - Math.exp(-dtReal * rate));
       camera.position.add(prevTarget.sub(controls.target).negate());
     }
     controls.update();
@@ -76,7 +85,7 @@ function update(dtReal) {
   }
 
   oceanU.uCenter.value.set(camera.position.x, camera.position.z);
-  oceanU.uTime.value = simTime;
+  oceanU.uTime.value = waveTime;
   oceanU.uWind.value.set(sea.toward[0], sea.toward[1], params.windSpeed);
   skyU.uCloud.value.w = simTime;
   skyU.uCamXZ.value.set(camera.position.x, camera.position.z);
@@ -106,6 +115,7 @@ function render() {
   camera.layers.set(0);
   renderer.setRenderTarget(null);
   composer.render();
+  for (const h of HOOKS.afterMain) h();
   renderSensors(lastDtReal);
   for (const h of HOOKS.afterRender) h();
 }

@@ -11,6 +11,17 @@ const FOAM_RES = 1024, FOAM_SIZE = 128;                // world foam map: 12.5 c
 const MAX_PEOPLE = 20, PROBES_PER = 12, MAX_PROBES = 256, CAM_PROBE = 255;
 const PEOPLE_LAYER = 1;
 const PHYS_DT = 1 / 120;
+// The wave field rides on the ambient current (a uniform current carries the waves with it). Every shader that
+// samples the FFT cascades looks up (x - shift); the shift is kept per cascade modulo its patch size, so it never
+// loses float precision. waveShift.vx/vz is the field's current velocity (m per real second, incl. time-lapse).
+const WAVE_OFF = Array.from({ length: CASC_L.length }, () => new THREE.Vector2());
+const WAVE_SHIFT_V = new THREE.Vector2();
+const waveShift = { x: 0, z: 0, vx: 0, vz: 0 };
+function moveWaves(dx, dz) {
+  waveShift.x += dx; waveShift.z += dz;
+  CASC_L.forEach((L, c) => WAVE_OFF[c].set(((waveShift.x % L) + L) % L, ((waveShift.z % L) + L) % L));
+  WAVE_SHIFT_V.set(waveShift.x, waveShift.z);
+}
 const MODEL_BASE = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r169/examples/models/gltf/';
 
 const params = {
@@ -37,10 +48,17 @@ const pick = a => a[Math.floor(Math.random() * a.length)];
 // Feature files are concatenated after src/core/00..09 and before src/core/99_main.js, so they can use every
 // core object at load time, register callbacks here, and edit shader strings via the "// @hook:..." markers.
 let cameraDriver = null;        // fn(dt, dtReal) that poses the main camera instead of OrbitControls (route planner / flight)
+// Time-lapse of the sea (set by the drift model): the waves, their foam and the floating bodies run on the sea clock
+// waveTime, which advances A times faster than the sim clock. A = 1 is real time.
+const TIMELAPSE = { A: 1 };
+let waveTime = 0;
+let cameraFollow = null;        // fn(out) -> follow rate (1/s) after writing the point the camera follows; 0 = the group centroid
 const HOOKS = {
+  preUpdate: [],     // fn(dt, dtReal)          before the waves, probes and body physics of the frame
   update: [],        // fn(dt, dtReal)          after the core simulation/people update, before camera + uniform sync
   lateUpdate: [],    // fn(dt, dtReal)          after camera + uniform sync (camera pose is final for this frame)
   beforeRender: [],  // fn()                    before the main view is rendered (extra passes, shadow maps ...)
+  afterMain: [],     // fn()                    after the main view, before the sensor windows (screen overlays)
   afterRender: [],   // fn()                    after the main view and the sensor windows
   resize: [],        // fn(width, height)       drawing-buffer size in pixels
   personShader: [],  // fn(shader, material, thermalClass)  inside every person/lifejacket onBeforeCompile

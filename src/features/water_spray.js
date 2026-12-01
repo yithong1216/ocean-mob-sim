@@ -23,6 +23,7 @@ precision highp int;
 ${NOISE_GLSL}
 uniform sampler2D uS0, uS1, uS2, uFoam, uRip;
 uniform float uCascL[NC];
+uniform vec2 uWOff[NC];
 uniform vec2 uFoamC;
 uniform float uFoamSize, uJThr, uWcR;
 uniform vec4 uRipXf;           // ripple field: lagrangian centre x, z, size, texel
@@ -39,7 +40,7 @@ layout(location = 2) out vec4 o2;   // kind (0 droplet, 1 mist, 2 spindrift), si
 uint gSeed;
 float rnd() { gSeed = pcgHash(gSeed); return float(gSeed >> 8u) / 16777216.0; }
 vec3 rndDir() { float z = rnd() * 2.0 - 1.0, a = rnd() * 6.2831853, r = sqrt(max(1.0 - z * z, 0.0)); return vec3(r * cos(a), z, r * sin(a)); }
-vec3 dispAt(vec2 x0) { vec3 d = vec3(0.0); ${forC(c => `d += textureLod(uDisp${c}, x0 / uCascL[${c}], 0.0).xyz;`)} return d; }
+vec3 dispAt(vec2 x0) { vec3 d = vec3(0.0); ${forC(c => `d += textureLod(uDisp${c}, (x0 - uWOff[${c}]) / uCascL[${c}], 0.0).xyz;`)} return d; }
 float ripAt(vec2 x0) {
   vec2 uv = (x0 - uRipXf.xy) / uRipXf.z + 0.5;
   return (uRipOn > 0.5 && max(abs(uv.x - 0.5), abs(uv.y - 0.5)) < 0.5) ? textureLod(uRip, uv, 0.0).r : 0.0;
@@ -323,7 +324,7 @@ const spray = {
 };
 const waterSpraySimMat = passMat(WATER_SPRAY_SIM_FRAG, {
   uS0: { value: null }, uS1: { value: null }, uS2: { value: null }, uFoam: { value: null }, uRip: { value: null },
-  uCascL: { value: CASC_L }, uFoamC: { value: new THREE.Vector2() }, uFoamSize: { value: FOAM_SIZE }, uJThr: { value: 0.6 },
+  uCascL: { value: CASC_L }, uWOff: { value: WAVE_OFF }, uFoamC: { value: new THREE.Vector2() }, uFoamSize: { value: FOAM_SIZE }, uJThr: { value: 0.6 },
   uWcR: { value: FOAM_SIZE * 0.36 }, uRipXf: { value: oceanU.uWrXf.value }, uRipOn: { value: 1 },
   uDt: { value: 0 }, uTime: { value: 0 }, uFrame: { value: 0 }, uTexW: { value: 1 }, uNP: { value: 1 }, uHead: { value: 0 }, uSpawnN: { value: 0 },
   uWind: { value: new THREE.Vector3() },

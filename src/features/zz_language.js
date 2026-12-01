@@ -19,7 +19,7 @@ function translateGUI() {
     }
     for (const c of root.controllersRecursive()) {
       if (c._enName === undefined) c._enName = c._name;
-      c.name(i18n(c._enName, c.parent._enTitle));
+      c.name(i18n(c._enName, c._ctx ?? c.parent._enTitle));   // _ctx: the folder a moved control came from (zzz_layout)
       if (c._names) {                                 // dropdown: new display names, same values
         if (c._enNames === undefined) { c._enNames = [...c._names]; c._enValues = [...c._values]; }
         const o = {};

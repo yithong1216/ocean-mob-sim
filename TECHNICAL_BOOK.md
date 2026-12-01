@@ -19,7 +19,7 @@ Units are SI throughout (metres, seconds, kelvin, radians) unless stated. The at
 5. [The atmosphere, the sun and the sky](#5-the-atmosphere-the-sun-and-the-sky)
 6. [Clouds and light shafts](#6-clouds-and-light-shafts)
 7. [Weather: presets, sea fog, rain and lightning](#7-weather-presets-sea-fog-rain-and-lightning)
-8. [People overboard: buoyancy and rigid-body dynamics](#8-people-overboard-buoyancy-and-rigid-body-dynamics)
+8. [People overboard: buoyancy, dynamics and drift](#8-people-overboard-buoyancy-dynamics-and-drift)
 9. [Ripples and wakes around the people](#9-ripples-and-wakes-around-the-people)
 10. [Spray, splashes and spindrift](#10-spray-splashes-and-spindrift)
 11. [Reflections of the people, shadows and wet skin](#11-reflections-of-the-people-shadows-and-wet-skin)
@@ -78,6 +78,7 @@ named `zz_*` load last, because they decorate the GUI or wrap other features.
 | `features/sensor_lidar*.js` | LiDAR simulation and its file formats |
 | `features/sea_state.js` | the 0–9 sea-condition scale |
 | `features/ui_mode.js`, `zz_language.js`, `zz_platform.js` | Simple / Professional panels, language switch, quality and FPS |
+| `features/zzz_layout.js` | groups the Professional panel by task, units, tooltips (runs last) |
 | `features/zz_recorder.js` | data recording |
 | `features/zz_route.js` | flight route planner and mission flight |
 
@@ -341,8 +342,9 @@ T_p = \frac{2\pi}{\omega_p},\qquad
 k_p = \frac{\omega_p^2}{g}.
 $$
 
-**Surface drift.** Floating objects drift at about 3 % of the wind speed. The model uses Stokes drift (≈1.25 % $U$)
+**Surface drift.** On its own the engine uses the classic rule for floating objects: Stokes drift (≈1.25 % $U$)
 plus the wind-driven current (≈1.5 % $U$), a total of $\mathbf U_c = 0.0275\,U\,\hat{\mathbf w}$ downwind.
+The drift model of §8.5 replaces this with the ambient current plus the Stokes drift of this spectrum.
 
 ### 2.11 Sampling the surface for physics (probes)
 
@@ -613,7 +615,11 @@ the angle to the sun, so the table is symmetric about the sun's vertical plane.
 
 ### 5.4 The sun's position
 
-Latitude $\varphi = 32°$ and solar declination $\delta = 12°$ are fixed (a spring or late-summer day at mid-latitude).
+By default latitude $\varphi = 32°$ and solar declination $\delta = 12°$ (a spring or late-summer day at mid-latitude).
+Fetching live conditions (§8.7) sets $\varphi$ to the datum and takes the date and time from the data. The declination
+is $\delta = 23.44°\sin\!\big(2\pi(284 + n)/365\big)$ for day of year $n$. The solar time is
+$t = t_\text{UTC} + \lambda/15° + E/60$, with the equation of time
+$E = 9.87\sin 2B - 7.53\cos B - 1.5\sin B$ minutes and $B = 2\pi(n - 81)/364$.
 With hour angle $H = 15°\,(t - 12)$, where $t$ is the time of day in hours:
 
 $$
@@ -776,18 +782,30 @@ A jagged, branching bolt is drawn below the cloud base.
 
 ---
 
-## 8. People overboard: buoyancy and rigid-body dynamics
+## 8. People overboard: buoyancy, dynamics and drift
 
 ### 8.1 Posture and lifejacket
 
 The two human models are glTF assets from the three.js examples. They are posed procedurally, with no animation
 clips:
 
-- **Posture.** Forward kinematics with aim targets puts the body in the posture a lifejacket gives. The body is
-  inclined about 49° back (0.85 rad), the head is up, the arms scull near the surface and the legs hang down and
-  forward. Each bone is rotated by the shortest-arc quaternion that turns its rest direction towards its target
-  direction.
-- **Motion.** The arms sweep sinusoidally ($\pm0.22$ rad, with the forearms lagging) and the legs tread slowly.
+- **Posture.** Forward kinematics with aim targets puts the body in a floating posture. Each bone is rotated by the
+  shortest-arc quaternion that turns its rest direction towards its target direction. The posture follows the
+  leeway category of §8.5, since the category describes how the person floats:
+
+| Posture | Category | Hip pitch | Body | Jacket at the collar | Garment buoyancy |
+|---|---|---|---|---|---|
+| sitting | PIW-3 | 0.85 rad back | head up, arms sculling, legs down and forward | type I/II, 0.011 m³ (~110 N) | — |
+| vertical | PIW-2 | 0.22 rad back | upright, treading water, head just clear | type III, 0.007 m³ (~70 N) | — |
+| survival suit | PIW-4 | 1.36 rad back | flat on the back, legs at the surface, arms out | 0.011 m³ | 0.012 m³ over legs and torso; orange suit |
+| scuba suit | PIW-5 | 1.20 rad back | on the back, fins lower | inflated BCD 0.012 m³ (black) | 0.004 m³; black suit |
+| face down | PIW-6 | 1.45 rad forward | back at the surface, head, arms and legs hanging | none (no light) | — |
+
+  PIW-1 (state unknown) mixes the five postures across the group. The probe spheres of §8.2 are placed on the
+  posed skeleton, so the waterline and the centre of buoyancy follow the posture. Changing the category rebuilds
+  each body in place, keeping its position, velocity and drift track.
+- **Motion.** The arms sweep sinusoidally ($\pm0.22$ rad times the posture's sculling amplitude, with the forearms
+  lagging) and the legs tread. The upright posture treads harder; the face-down body does not move its limbs.
 - **Lifejacket.** It is built around the posed torso: a tube-swept collar behind the head, two flattened capsule
   lobes on the chest, retroreflective tape, a belt and a SOLAS light that flashes about once a second.
 - **Wet look.** A waterline plane, fitted to the local wave surface, darkens and smooths every material near and
@@ -830,9 +848,11 @@ $$
 \mathbf F_d = -\big(\tfrac12\rho C_D A_i\lvert\mathbf u_r\rvert + C_\text{lin}\big)\,f_i\,\mathbf u_r,
 $$
 
-  with $C_D = 1$, $A_i = \pi r_i^2$ and $C_\text{lin} = 45$ N·s/m.
+  with $C_D = 1$, $A_i = \pi r_i^2$ and $C_\text{lin} = 45$ N·s/m. With the drift model of §8.5 switched on (the
+  default), $\mathbf U_c$ here is replaced by each person's mean drift velocity $\mathbf u_\text{drift}$.
 
-- **Windage** on the part above water (horizontal only), with the wind at body height taken as $0.8\,U_{10}$:
+- **Windage** on the part above water (horizontal only), with the wind at body height taken as $0.8\,U_{10}$. It is
+  used only when the drift model is off, because the leeway of §8.5 already includes it:
 
 $$
 \mathbf F_w = \tfrac12\rho_\text{air}\,1.1\,A_i\,(1 - f_i)\,\lvert\mathbf u_a\rvert\,\mathbf u_a,\qquad \mathbf u_a = 0.8\,\mathbf U_{10} - \mathbf v_{p,xz}.
@@ -868,6 +888,273 @@ first order in time and space:
 $$
 h \approx h_s + \dot h_s\,(t - t_s) + s_x\,(x - x_s) + s_z\,(z - z_s).
 $$
+
+### 8.5 Drift: current, Stokes drift and leeway (`sea_drift.js`)
+
+Over minutes and hours a person in the water moves with the water and is pushed through it by the wind. In the
+drag term of §8.3 the water velocity is therefore not a fixed 3 % rule but a per-person mean drift velocity:
+
+$$
+\mathbf u_\text{drift} = \mathbf U_\text{cur} + \bar{\mathbf u}_S + \mathbf L .
+$$
+
+The body relaxes towards $\mathbf u_\text{drift}$ through the same quadratic-plus-linear drag and added mass, so it
+has inertia (relaxation time of about half a second) and keeps the wave orbital surge of §8.3 on top. The windage
+force of §8.3 is switched off while this model runs, because the leeway $\mathbf L$ already contains the wind on the
+head and shoulders.
+
+**Ambient current $\mathbf U_\text{cur}$.** Either set by hand (speed and the direction it flows *towards*) or
+fetched (§8.7). The fetched current, MeteoFrance SMOC through Open-Meteo, is the sum of the Eulerian, tidal and
+wave-induced (Stokes) parts. Since the Stokes part comes from the simulated spectrum here, the simulated surface
+Stokes drift is subtracted from the fetched value (an option, on by default):
+$\mathbf U_\text{cur} = \mathbf U_\text{SMOC} - \mathbf u_S(0)$.
+
+**Stokes drift of the simulated sea.** For deep-water linear waves with the directional frequency spectrum
+$S(\omega,\theta)$ (Kenyon 1969):
+
+$$
+\mathbf u_S(z) = \frac{2}{g}\int_0^\infty\!\!\int_{-\pi}^{\pi} \omega^3\,S(\omega,\theta)\,\hat{\mathbf k}(\theta)\,
+e^{2kz}\,\mathrm d\theta\,\mathrm d\omega,\qquad k = \frac{\omega^2}{g}.
+$$
+
+$S$ is exactly the spectrum the FFT ocean uses (§2.2–2.4): the JONSWAP wind sea with Donelan–Banner spreading and
+the JONSWAP swell with $\cos^{2s}$ spreading. It includes the wave-height gain squared, the extra gain of the two
+finest cascades and the 1.2 mm cut-off. The direction integral reduces to the first moment $\int D\cos\theta\,
+\mathrm d\theta$ along the mean direction. For the wind sea this moment depends on $\omega$ through $\beta(\omega)$.
+A person floats in the top metre, so the drift used is the average over the body's depth range $d = 0.6$ m:
+
+$$
+\bar{\mathbf u}_S = \frac1d\int_{-d}^{0}\mathbf u_S\,\mathrm dz
+\;\Rightarrow\; e^{2kz}\ \to\ \frac{1 - e^{-2kd}}{2kd}.
+$$
+
+The integral runs on 400 log-spaced frequencies from 0.05 to 25 rad/s and is recomputed only when a wave parameter
+changes. Values with no swell:
+
+| Wind sea | $\lvert\mathbf u_S(0)\rvert$ | $\lvert\bar{\mathbf u}_S\rvert$ (0–0.6 m) |
+|---|---|---|
+| $U_{10}$ = 7 m/s, fetch 90 km | 0.088 m/s (1.26 % $U$) | 0.064 m/s |
+| $U_{10}$ = 10 m/s, fully developed | 0.168 m/s (1.68 % $U$) | 0.156 m/s |
+| $U_{10}$ = 20 m/s, fully developed | 0.288 m/s (1.44 % $U$) | 0.272 m/s |
+
+These numbers sit in the usual 1–2 % of $U_{10}$ range for wind seas.
+
+**Why the resolved waves do not already give Stokes drift.** The probes return the linear orbital velocity of the
+surface particle now at the body's position (§2.11). That velocity has zero mean, so a body following it does not
+drift by itself. A test with the current, leeway and windage all set to zero (7 m/s wind, 6 people, 120 s) gave a
+residual of 1.7 cm/s. Adding $\bar{\mathbf u}_S$ explicitly therefore does not count the Stokes drift twice.
+
+**Leeway $\mathbf L$.** Leeway is the motion of a drifting object relative to the near-surface current, caused by
+the wind. The US Coast Guard field programme fitted it as linear in the 10 m wind, separately downwind and
+crosswind (Allen & Plourde 1999; Allen 2005). The coefficients come from the SAROPS table distributed with OpenDrift
+(`OBJECTPROP.DAT`). For one person:
+
+$$
+L_\text{dw} = \max\!\Big(0,\ \big[(a_\text{dw} + \tfrac{\varepsilon_\text{dw}}{20})U_{10} + b_\text{dw} + \tfrac{\varepsilon_\text{dw}}{2}\big]\cdot 0.01\Big),\qquad
+L_\text{cw} = \big[(a_\text{cw} + \tfrac{\varepsilon_\text{cw}}{20})U_{10} + b_\text{cw} + \tfrac{\varepsilon_\text{cw}}{2}\big]\cdot 0.01,
+$$
+
+with slopes $a$ in % of $U_{10}$, offsets $b$ in cm/s, and $L$ in m/s. Each person draws $\varepsilon \sim
+\mathcal N(0,\sigma)$ once, as OpenDrift does. Like OpenDrift, the downwind draw is repeated until the slope is
+non-negative. The negative downwind values that some fits give in very light wind are clipped to zero.
+
+$\mathbf L = L_\text{dw}\,\hat{\mathbf w} + L_\text{cw}\,\hat{\mathbf r}$, where $\hat{\mathbf w}$ points downwind
+and $\hat{\mathbf r}$ is $90°$ to its right. People are alternately "right" and "left" drifters, using the right or
+left crosswind coefficients. Each one *jibes* (switches side) at random, with probability 4 % per hour of drift
+time. The crosswind term is why a group spreads out over hours.
+
+| Category | Description | $a_\text{dw}$ | $b_\text{dw}$ | $\sigma_\text{dw}$ | right $a, b, \sigma$ | left $a, b, \sigma$ |
+|---|---|---|---|---|---|---|
+| PIW-1 | person in water, unknown state (mean values) | 0.96 | 0 | 12.0 | 0.54, 0, 9.4 | −0.54, 0, 9.4 |
+| PIW-2 | vertical, PFD type III, conscious | 0.48 | 0 | 8.3 | 0.15, 0, 6.7 | −0.15, 0, 6.7 |
+| PIW-3 | sitting, PFD type I or II (default) | 1.60 | −3.98 | 2.42 | 0.13, 0.33, 2.11 | −0.13, −0.33, 2.11 |
+| PIW-4 | survival suit, face up | 1.71 | 1.12 | 3.93 | 1.36, −3.30, 1.71 | −0.13, −2.65, 1.62 |
+| PIW-5 | scuba suit, face up | 0.63 | 0 | 5.3 | 0.31, 0, 4.5 | −0.31, 0, 4.5 |
+| PIW-6 | deceased, face down | 1.117 | 10.2 | 3.04 | 0.04, 3.90, 4.05 | −0.04, −3.90, 4.05 |
+
+PIW-3 (sitting in a type I/II lifejacket) is the default. The category sets both the leeway and the floating
+posture drawn (§8.1). A change takes effect at once: each body is rebuilt in its new posture, a new leeway draw is
+made, and the panel's speed history starts again, so the measured speed relative to the waves shows the new
+category after about 20 s of drift clock. For example, switching from PIW-2 to PIW-6 at ×60 changed the measured
+speeds relative to the waves from 0.10–0.17 m/s to 0.23–0.29 m/s within 45 s of drift clock, each within 7 mm/s
+of its model value.
+
+**The current carries the waves.** A uniform current moves the whole wave field with it: in a frame moving with
+the water the waves are unchanged, and over the ground they are only shifted (the Doppler shift of the encounter
+frequency). Every shader that samples the FFT cascades (surface, normals, foam source, probes, spray, underwater)
+therefore looks up $\mathbf x - \mathbf s(t)$, with
+
+$$
+\mathbf s(t) = \int \mathbf U_\text{cur}\,\mathrm dt_\text{drift}.
+$$
+
+Per cascade, $\mathbf s$ is kept modulo the patch size $L_c$, because the patch repeats; the lookup therefore never
+loses float precision. The shift is advanced before the probes run, so the buoyancy and the drawn surface use the
+same field. The foam lace texture moves with the water. The foam map is advected at the field's velocity plus its
+own wind slip of $0.03\,U$.
+
+As a result, relative to the visible waves a person moves only by $\bar{\mathbf u}_S + \mathbf L$ (a few cm/s
+to a few dm/s), while the waves and the person together move over the ground at $\mathbf U_\text{cur}$. A camera
+that follows the person therefore shows little motion, which is what an observer drifting with the water would
+see. The drift shows against Earth-fixed references: the track overlay of §8.7 and the Fixed camera.
+
+The water velocity at the surface, $\mathbf U_c = \mathbf U_\text{cur} + \mathbf u_S(0)$, replaces the fixed rule
+of §2.10 for everything else that moves with the water: the frame of the ripple grid, the dye, the floating gear
+and the underwater particles.
+
+**Checks.** Each check measured six people's displacement over the ground and relative to the moving wave field,
+against the model.
+
+- **Default scene** (wind 7 m/s, manual current 0.15 m/s towards 150°, 300 s of drift at ×10): over the ground
+  0.26–0.33 m/s, each within 2 mm/s of its $\lvert\mathbf u_\text{drift}\rvert$. Relative to the waves
+  0.12–0.20 m/s, each within 3 mm/s of $\lvert\bar{\mathbf u}_S + \mathbf L\rvert$. The wave field moved at
+  exactly $\mathbf U_\text{cur}$.
+- **By category** (same wind; mean of six people, relative to the waves; the Stokes part downwind is 0.085 m/s):
+
+| Category | expected downwind | measured downwind | expected \|crosswind\| | measured \|crosswind\| |
+|---|---|---|---|---|
+| PIW-1 | 0.164 | 0.161 | 0.085 | 0.085 |
+| PIW-2 | 0.094 | 0.091 | 0.042 | 0.043 |
+| PIW-3 | 0.141 | 0.140 | 0.022 | 0.022 |
+| PIW-4 | 0.195 | 0.195 | 0.044 | 0.044 |
+| PIW-5 | 0.132 | 0.133 | 0.038 | 0.038 |
+| PIW-6 | 0.268 | 0.266 | 0.065 | 0.066 |
+
+  Speeds are in m/s. "Expected" includes each person's random leeway draw.
+- **Live conditions** off the East China Sea (31° N, 123° E; wind 4.4 m/s from 287°, SMOC current 0.83 m/s towards
+  155°, 600 s of drift at ×60): over the ground 0.81–0.85 m/s towards 153–156°, matching the model to within
+  1 mm/s and 1°. Relative to the waves only 0.03–0.06 m/s in this light wind.
+- **Stability:** at ×10, ×60 and ×3600 the submerged fraction stayed at 0.80–0.83 (sitting posture).
+
+### 8.6 Time acceleration
+
+Drift matters over hours. A time-lapse factor $A$ (×1 to ×3600) runs the whole sea on a clock $A$ times faster
+than real time, like a time-lapse camera: each frame shows the sea $A\,\Delta t$ later.
+
+$$
+t_\text{sea} \mathrel{+}= A\,\Delta t, \qquad t_\text{drift} \mathrel{+}= A\,\Delta t \quad\text{per frame}.
+$$
+
+- **Waves.** The FFT spectrum is evolved to $t_\text{sea}$, and the wave-field shift $\mathbf s$ advances by
+  $\mathbf U_\text{cur}A\,\Delta t$. The waves therefore run and travel at the same rate as the people drift.
+- **Foam.** The foam map is advected over the whole step. Its decay and growth use at most 1.5 s of the step: the
+  foam on the surface is what the last few seconds of breaking left.
+- **Floating bodies.** The rigid-body dynamics need steps of 1/120 s and cannot follow a surface that changes
+  $A$ times faster. In time-lapse each person and each piece of gear is instead set in its floating equilibrium
+  on the frame's surface. Its up axis is turned onto the local surface normal. Its height is found by bisection
+  where the buoyancy of its spheres equals its weight,
+
+  $$
+  \sum_i \rho\,V_i\,f\big(\eta_i - y - r_{y,i},\,r_i\big) = m g ,
+  $$
+
+  with $\eta_i$ the surface height at sphere $i$ and $f$ the submerged fraction of §8.2. This is the state a
+  body much smaller than the waves is in, apart from its short heave and roll transients, which a time-lapse frame
+  would not resolve. Horizontally the body moves the whole step of mean drift, $\mathbf u_\text{drift}A\,\Delta t$
+  for people and $\mathbf U_c A\,\Delta t$ for the gear. People are kept 1.4 m apart. Back at ×1 the dynamics
+  resume from that state, with the velocity set to the drift.
+- **Camera.** Each frame is a separate snapshot, so the TAA history and motion blur are dropped. The followed
+  person or group is locked in view instead of eased towards, since they may move hundreds of m/s over the ground.
+
+The ripple frame and the dye keep their real-time motion and get the extra $\mathbf U_c(A-1)\Delta t$. The
+jibing probability, the over-ground speed shown in the panel and, if chosen, the sun's time of day all run on the
+drift clock. The rescue vessel, the limb motion and the lights stay in real time.
+
+**Check.** At ×10, ×60 and ×3600 the sea clock and the drift clock both advanced $A$ times the sim clock, and the
+wave field moved at 0.15 m/s, the set current. People moved 0.14–0.17 m/s relative to the waves (their leeway and
+Stokes drift). The lifebuoy, raft and debris moved at 0.253 m/s, the surface current, and stayed within 0.16 m of
+the surface.
+
+### 8.7 Position on the Earth, live conditions and the tracker
+
+**Datum.** World $(0, 0)$ is the datum $(\varphi_0, \lambda_0)$, with $x$ east and $-z$ north. Positions are
+converted on the local tangent plane, using the WGS-84 radii of curvature at $\varphi_0$
+($a$ = 6 378 137 m, $e^2$ = 6.694 38 × 10⁻³):
+
+$$
+M = \frac{a(1-e^2)}{(1-e^2\sin^2\varphi_0)^{3/2}},\qquad N = \frac{a}{\sqrt{1-e^2\sin^2\varphi_0}},\qquad
+\varphi = \varphi_0 + \frac{-z}{M},\qquad \lambda = \lambda_0 + \frac{x}{N\cos\varphi_0}.
+$$
+
+The error of this plane is below a metre at 10 km. Distance and bearing from each person's last-known position
+(LKP, where they entered the water or were last placed) are flat east/north differences. Bearing is
+$\operatorname{atan2}(\Delta E, \Delta N)$.
+
+**Live conditions** come from two free, keyless services, fetched in parallel for the datum and either "now" or a
+given UTC hour:
+
+- **Open-Meteo Forecast:** wind speed, direction and gusts at 10 m, WMO weather code, 2 m temperature and humidity,
+  cloud cover, visibility and precipitation.
+- **Open-Meteo Marine:** total, wind-wave and swell height, direction and period, plus sea-surface temperature. It
+  also gives the ocean current from MeteoFrance SMOC (Copernicus GLOBAL_ANALYSISFORECAST_PHY_001_024, 1/12°,
+  Eulerian + tides + waves), converted from km/h to m/s.
+
+They map onto the simulator as follows:
+
+| Data | Becomes |
+|---|---|
+| wind 10 m | wind speed and direction (meteorological "from") |
+| wind-wave height | the fetch at which this simulator's JONSWAP gives that $H_s$ (bisection, as in §20); the wave-height gain only if no fetch from 1 to 2000 km can |
+| swell height, direction ("from"), period | swell height, direction, and wavelength $gT_p^2/2\pi$ (peak period, or 1.2 × the mean period) |
+| SST, air temperature, humidity | the thermal model (§16) |
+| weather code | the weather preset: 0–1 clear, 2 fair cumulus, 3 overcast, 45/48 fog, rain and showers, 95–99 storm |
+| cloud cover, visibility < 10 km | the preset's cloud amount and sea-fog visibility |
+| current speed, direction ("toward", 0° = flowing north) | $\mathbf U_\text{cur}$ (§8.5) |
+| time | latitude, declination and solar time (§5.4) |
+
+The sea is then held (as with a chosen sea condition), so the weather preset changes only the sky. A point with no
+sea data (on land) changes nothing and says so. A failed request keeps the current settings, and manual mode always
+works offline.
+
+**Wind against current.** SMOC includes the tides, so the current turns through the tidal cycle and often runs
+against the wind. The person is then carried by the water and pushed back through it by the wind. For example, at
+31° N 123° E on 2026-11-28 04:45 UTC the API gave a current of 0.5 km/h toward 315° and a wind of 9.3 m/s from
+306°, i.e. blowing toward 126°, against the current:
+
+| Vector | Value |
+|---|---|
+| fetched current (incl. Stokes) | 0.139 m/s → 315° |
+| surface Stokes drift of the simulated sea | 0.101 m/s → 131° |
+| current without Stokes, which carries the waves | 0.240 m/s → 313° |
+| water at the body (current + Stokes at 0.5 m) | 0.176 m/s → 313° |
+| PIW-3 leeway | 0.09–0.13 m/s downwind, i.e. against the water |
+| drift over the ground | 0.06–0.09 m/s → 300–354° |
+| drift relative to the waves | 0.15–0.20 m/s → 121–140° |
+
+Over the ground the people still go with the current, only slowly. Relative to the waves, which is what a camera
+following them shows, they move upstream at 0.15–0.20 m/s. This is the real behaviour of a person in the water
+and not a sign error. The same numbers were measured at ×10, ×60 and ×600, so the time-lapse does not change it.
+
+**Drift arrows.** To make this readable, each person has three flat arrows on the sea, fixed to the Earth and
+drawn as a vector sum: the water at the body (blue), then from its tip the leeway (orange), and from the person
+the drift over the ground (white). Their length is the distance moved in up to 30 s, shortened for all people alike so that the longest arrow stays within 4 m; the legend gives the time used. The leeway and drift arrows are set
+off sideways by a few widths, so the three stay apart when they are collinear. When the wind is more than 120°
+from the water's direction, the panel says that people move upstream relative to the water. "Show drift arrows"
+turns them off.
+
+**Tracker panel.** It lists every person with:
+
+- latitude and longitude in degrees and decimal minutes, and in decimal degrees;
+- speed (m/s and knots) and course over the ground, from the last ≥ 60 s of drift-clock fixes;
+- distance and bearing from the LKP;
+- the person's current leeway (downwind and crosswind, and whether they drift right or left).
+
+The panel also shows each person's measured speed relative to the waves next to the model value, so the effect of
+the leeway category can be read directly.
+
+**Track overlay.** Each person has a numbered label, a marker at their LKP and a breadcrumb track over the ground.
+A crumb is added every $\max(0.4\text{ m}, d_\text{LKP}/250)$, and every other crumb is dropped when 600 are stored.
+The overlay is drawn after the main view and before the sensor windows, with no depth test. It never appears in the
+EO, LWIR or LiDAR images or in recordings.
+
+**Focus** moves the orbit target and camera onto a person and keeps following them. **Fixed** stops following and
+holds the camera over the ground, so the people and the water visibly drift past the tracks. It uses the `cameraFollow` hook
+in `99_main.js`, and the drone gimbal of §15 follows the same point. "Focus nearest" picks the person closest to the
+camera.
+
+All position-dependent systems (FFT surface, probes, foam map, ripple grid, sky, sensors) are relative to the
+camera or the target. They were checked after 3.7 h of drift, 11 km from the datum, with no visible artefacts. With
+32-bit floats the finest wave cascade's lookup there is still accurate to about 0.3 texel.
 
 ---
 
@@ -1783,6 +2070,15 @@ blur and panels.
   - Simple shows sea condition, weather, time of day and the number of people.
   - Professional shows everything.
   - Both are lil-gui panels. The Simple controls mirror the Professional ones.
+- **Layout of the Professional panel.** Each feature module builds its controls next to its code. `zzz_layout.js`,
+  which runs after all of them, then moves the controls into eight task folders: Scenario, Environment, People &
+  objects, Camera & view, Sensors, Mission & recording, Display & performance and Advanced. Controls are moved, not
+  rebuilt, so their handlers, `.listen()` and the Simple mirrors are unchanged; a control added later to a feature
+  folder that the layout does not know ends up in Advanced rather than disappearing. A moved control keeps the title
+  of the folder it came from (`_ctx`) for the translation's `Folder>Label` keys. Labels carry units ((m/s), (°),
+  (°C), (km), (0–1) for fractions, × for multipliers), and terms that need it have a tooltip in both languages.
+  Only Scenario is open at first. The sensor windows are sized to leave about 300 px for the panel column, and on a
+  narrow window the EN / 中文 and Simple / Professional switches move above the panel instead of over the HUD.
 - **Language.**
   - All text passes through `i18n(text, context)`. A Chinese table holds every label, option and OSD string.
   - Context keys (`Folder>Label`, `opt:Control>Option`, `sea>…`) keep identical English words apart when they
@@ -1813,12 +2109,19 @@ These are choices made for real-time speed. They matter if the data is used quan
     interaction, no crest asymmetry from wave–wave interaction and no plunging breaker. Breaking is detected only
     where the surface folds ($J$).
   - The field repeats every 600 s, and each cascade tiles in space. Five incommensurate sizes hide the tiling.
-  - Deep water everywhere; no currents other than the uniform surface drift.
+  - Deep water everywhere. The current is uniform over the scene (one value for the datum, held for the whole run,
+    not updated as people drift or as the tide turns).
+- **Drift.** Leeway uses the fitted means plus one random draw per person; gusts and wind-direction changes during a
+  run are not modelled. The flat datum plane is meant for scenes up to a few tens of kilometres. In time-lapse the
+  bodies float in quasi-static equilibrium, and the gear drifts with the surface water only. The current is the
+  same everywhere, so it carries the waves without refraction by current shear. Postures are fixed per category
+  (no change of posture with exhaustion or hypothermia); the scuba and survival-suit colours apply to the male
+  model's clothing only, as the female model has a single material.
 - **People and ripples.** The FFT sea does not feel the bodies. Waves radiated and diffracted by the bodies come only
   from the separate linear ripple grid. Drag and inertia constants are empirical, tuned to look and move right, not
   measured.
 - **Atmosphere.**
-  - Latitude 32° and declination 12° are fixed.
+  - Latitude and declination are fixed unless live conditions are fetched.
   - The moon is a fixed light, not an ephemeris.
   - The thermal sky model is band-averaged, the air path is isothermal, and the camera has a flat 8–14 µm response.
     Real cameras weight the band by their spectral response.
@@ -1900,6 +2203,20 @@ LiDAR and the atmosphere
 - Isenburg, M. (2013). LASzip: lossless compression of LiDAR data. *Photogrammetric Engineering & Remote Sensing* 79(2).
 - Said, A. (2004). Introduction to arithmetic coding: theory and practice (FastAC). HP Labs.
 - ASPRS (2008). *LAS Specification Version 1.2*.
+
+Drift and search and rescue
+
+- Kenyon, K. E. (1969). Stokes drift for random gravity waves. *J. Geophys. Res.* 74(28).
+- Allen, A. A. & Plourde, J. V. (1999). *Review of Leeway: Field Experiments and Implementation*. US Coast Guard R&D
+  Center, CG-D-08-99.
+- Allen, A. A. (2005). *Leeway Divergence*. US Coast Guard R&D Center, CG-D-05-05.
+- Dagestad, K.-F., Röhrs, J., Breivik, Ø. & Ådlandsvik, B. (2018). OpenDrift v1.0: a generic framework for trajectory
+  modelling. *Geosci. Model Dev.* 11. (Leeway table `OBJECTPROP.DAT`.)
+- Breivik, Ø. & Allen, A. A. (2008). An operational search and rescue model for the Norwegian Sea and the North Sea.
+  *J. Marine Systems* 69.
+- Open-Meteo Forecast and Marine APIs (open-meteo.com); Copernicus Marine Service, GLOBAL_ANALYSISFORECAST_PHY_001_024
+  (MeteoFrance SMOC surface currents).
+- NIMA (2000). *Department of Defense World Geodetic System 1984*, TR8350.2 (WGS-84 constants).
 
 Underwater optics
 

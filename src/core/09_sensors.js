@@ -525,7 +525,7 @@ function updateSensorPose(dt) {
     sensorCam.updateMatrixWorld();
     return;
   }
-  groupCentroid(droneTarget);
+  if (!(cameraFollow && cameraFollow(droneTarget))) groupCentroid(droneTarget);
   droneAz += params.droneOrbit * D2R * dt;
   const ang = Math.atan2(lightDir.z, lightDir.x) + Math.PI + 0.9 + droneAz;
   const t = simTime;
@@ -567,7 +567,8 @@ function renderView(cam, rt, refr) {
 const winRGB = document.getElementById('winRGB'), winIR = document.getElementById('winIR');
 const PALETTES = ['WHITE-HOT', 'BLACK-HOT', 'IRONBOW', 'RAINBOW'];
 function sensorRects() {
-  const w = Math.round(Math.min(window.innerWidth * 0.27, 400)), h = Math.round(w * SENSOR_H / SENSOR_W);
+  // three windows (RGB, IR, LiDAR) side by side, kept clear of the control panel column at the right (~300 px)
+  const w = Math.round(Math.max(120, Math.min(window.innerWidth * 0.27, 400, (window.innerWidth - 300 - 12 - 20) / 3))), h = Math.round(w * SENSOR_H / SENSOR_W);
   return [{ x: 12, y: 12, w, h }, { x: 12 + w + 10, y: 12, w, h }];
 }
 function layoutSensorWindows() {

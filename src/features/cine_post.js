@@ -772,7 +772,8 @@ HOOKS.beforeRender.push(() => {
   if (!cine.havePrev) cine.prevVP.copy(cine.vp);
   // camera cut (preset jump, reset, large step): drop the TAA history and the motion blur for this frame
   const jump = camera.position.distanceTo(cine.prevPos) > 6 || camera.quaternion.angleTo(cine.prevQ) > 0.5;
-  cine.cut = !cine.havePrev || jump;
+  // time-lapse: each frame is a separate snapshot of a sea many seconds later, so no TAA history or motion blur
+  cine.cut = !cine.havePrev || jump || TIMELAPSE.A > 1;
   cineMats.taa.uniforms.uPrevVP.value.copy(cine.cut ? cine.vp : cine.prevVP);
   if (params.cineAA === 1) {
     const j = CINE_JITTER[cine.frame % 8];

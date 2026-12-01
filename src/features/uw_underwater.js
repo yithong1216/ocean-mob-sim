@@ -177,6 +177,7 @@ const UW_POST_FRAG = CASC_SAMPLERS(['uDisp']) + NOISE_GLSL + UW_OPTICS_GLSL + /*
 uniform sampler2D tDiffuse, tDepth;
 uniform samplerCube uEnv;
 uniform float uCascL[NC], uDispLod[NC];
+uniform vec2 uWOff[NC];
 uniform mat4 uProjInv, uCamWorld;
 uniform vec3 uCamPos;
 uniform vec2 uWind;
@@ -189,7 +190,7 @@ float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00
 // the rendered surface: same displacement sum and mip levels as the ocean vertex shader near the camera
 vec3 uwDispAt(vec2 xz) {
   vec3 d = vec3(0.0);
-  ${forC(c => `d += textureLod(uDisp${c}, xz / uCascL[${c}], uDispLod[${c}]).xyz;`)}
+  ${forC(c => `d += textureLod(uDisp${c}, (xz - uWOff[${c}]) / uCascL[${c}], uDispLod[${c}]).xyz;`)}
   return d;
 }
 float uwWaterHeight(vec2 p) {
@@ -267,7 +268,7 @@ void main() {
 }`;
 const uwPostU = {
   tDiffuse: { value: null }, tDepth: { value: null }, uEnv: { value: envRT.texture },
-  uCascL: { value: CASC_L }, uDispLod: { value: CASC_L.map(L => Math.log2(Math.max(0.03 / (L / N), 1)) + 0.5) },
+  uCascL: { value: CASC_L }, uWOff: { value: WAVE_OFF }, uDispLod: { value: CASC_L.map(L => Math.log2(Math.max(0.03 / (L / N), 1)) + 0.5) },
   uProjInv: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() }, uCamPos: { value: new THREE.Vector3() },
   uWind: { value: new THREE.Vector2(1, 0) },
   uNear: { value: 0.1 }, uFar: { value: 60000 }, uMode: { value: 1 }, uShaft: { value: 1 }, uExpo: { value: 1.6 },

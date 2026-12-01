@@ -51,8 +51,15 @@ document.head.appendChild(uiCss);
 
 function placeUiSwitches() {
   const panel = UI_MODE === 'simple' ? simpleGui : gui;
+  for (const p of [gui, simpleGui]) { p.domElement.style.top = ''; p.domElement.style.maxHeight = ''; }
   const r = panel.domElement.getBoundingClientRect(), w = uiSwitches.offsetWidth || 180;
-  uiSwitches.style.right = Math.max(6, Math.min(window.innerWidth - r.left + 8, window.innerWidth - w - 6)) + 'px';
+  const right = Math.max(6, Math.min(window.innerWidth - r.left + 8, window.innerWidth - w - 6));
+  // a narrow window: no room between the HUD and the panel, so the switches go above the panel
+  const hud = document.getElementById('hud'), hudRight = hud ? hud.getBoundingClientRect().right : 0;
+  if (window.innerWidth - right - w < hudRight + 8) {
+    uiSwitches.style.right = '6px';
+    panel.domElement.style.top = '40px'; panel.domElement.style.maxHeight = 'calc(100% - 40px)';
+  } else uiSwitches.style.right = right + 'px';
 }
 function uiModeLabels() {
   const [s, p] = modeEl.querySelectorAll('button');

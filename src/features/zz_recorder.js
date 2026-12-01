@@ -318,6 +318,7 @@ function recFrameMeta(f, boxes, nPts) {
       sun_elevation_deg: +sunElDeg.toFixed(2), air_temp_c: params.airTempC, water_temp_c: params.waterTempC, humidity: params.humidity,
       rain: +(params.rain || 0).toFixed(2), sea_fog_visibility_km: +(params.seaFogKm || 0).toFixed(2),
     },
+    geo: typeof driftGeoMeta === 'function' ? driftGeoMeta() : null,
     objects: boxes.map(b => ({ id: b.id, class: b.name, bbox_rgb_xyxy: px(b.box, rw, rh), bbox_ir_xyxy: px(b.box, iw, ih),
       truncated: b.truncated, visible_fraction: b.visible_fraction, distance_m: b.distance_m, position: b.position })),
   });

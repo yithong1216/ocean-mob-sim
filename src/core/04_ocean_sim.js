@@ -300,6 +300,7 @@ const FOAMUPD_FRAG = CASC_SAMPLERS(['uDeriv', 'uMom']) + /* glsl */`
 #define MAXP ${MAX_PEOPLE}
 uniform sampler2D uPrev;
 uniform float uCascL[NC];
+uniform vec2 uWOff[NC];
 uniform vec2 uCenter, uPrevCenter, uDrift;
 uniform float uSize, uDt, uDecay, uJThr, uGain, uGrowth;
 uniform vec4 uPeople[MAXP];   // lagrangian x, z, radius, strength
@@ -311,7 +312,7 @@ void main() {
   vec2 p = uCenter + (gl_FragCoord.xy / ${FOAM_RES}.0 - 0.5) * uSize;
   float jxx = 0.0, jzz = 0.0, jxz = 0.0;
   ${forC(c => `{ float lod = log2(max(ts / (uCascL[${c}] / ${N}.0), 1.0));
-    if (lod < 7.5) { vec2 uv = p / uCascL[${c}]; vec4 d = textureLod(uDeriv${c}, uv, lod); jxx += d.z; jzz += d.w; jxz += textureLod(uMom${c}, uv, lod).w; } }`)}
+    if (lod < 7.5) { vec2 uv = (p - uWOff[${c}]) / uCascL[${c}]; vec4 d = textureLod(uDeriv${c}, uv, lod); jxx += d.z; jzz += d.w; jxz += textureLod(uMom${c}, uv, lod).w; } }`)}
   float J = (1.0 + jxx) * (1.0 + jzz) - jxz * jxz;
   vec2 back = (p - uDrift * uDt - uPrevCenter) / uSize + 0.5;
   vec4 prev = (all(greaterThan(back, vec2(0.0))) && all(lessThan(back, vec2(1.0)))) ? texture(uPrev, back) : vec4(0.0);
@@ -335,7 +336,7 @@ void main() {
 const foamA = target(FOAM_RES, FOAM_RES), foamB = target(FOAM_RES, FOAM_RES);
 let foamSrc = foamA, foamDst = foamB;
 const foamUpdMat = passMat(FOAMUPD_FRAG, {
-  uPrev: { value: null }, uCascL: { value: CASC_L }, uCenter: { value: new THREE.Vector2() }, uPrevCenter: { value: new THREE.Vector2(1e6, 1e6) },
+  uPrev: { value: null }, uCascL: { value: CASC_L }, uWOff: { value: WAVE_OFF }, uCenter: { value: new THREE.Vector2() }, uPrevCenter: { value: new THREE.Vector2(1e6, 1e6) },
   uDrift: { value: new THREE.Vector2() }, uSize: { value: FOAM_SIZE }, uDt: { value: 0 }, uDecay: { value: 0.22 },
   uJThr: { value: 0.6 }, uGain: { value: 2 }, uGrowth: { value: 1 },
   uPeople: { value: Array.from({ length: MAX_PEOPLE }, () => new THREE.Vector4()) }, uPeopleCount: { value: 0 },
@@ -346,10 +347,13 @@ function updateFoam(dt) {
   const ts = FOAM_SIZE / FOAM_RES, u = foamUpdMat.uniforms;
   u.uPrevCenter.value.copy(u.uCenter.value);
   u.uCenter.value.set(Math.round(controls.target.x / ts) * ts, Math.round(controls.target.z / ts) * ts);
-  u.uDt.value = dt;
+  // dt is the sea-clock step. In time-lapse it can be a minute; the foam on the surface is what the last few seconds
+  // of breaking left, so decay and growth use at most 1.5 s, while the advection still covers the whole step
+  const dtF = Math.min(dt, 1.5), adv = dt / dtF;
+  u.uDt.value = dtF;
   u.uJThr.value = 0.52 + 0.16 * params.foam;
   const drift = 0.03 * params.windSpeed;
-  u.uDrift.value.set(sea.toward[0] * drift, sea.toward[1] * drift);
+  u.uDrift.value.set((sea.toward[0] * drift + waveShift.vx) * adv, (sea.toward[1] * drift + waveShift.vz) * adv);
   u.uPrev.value = foamSrc.texture;
   runPass(foamUpdMat, foamDst);
   [foamSrc, foamDst] = [foamDst, foamSrc];
@@ -361,8 +365,9 @@ const PROBE_FRAG = CASC_SAMPLERS(['uDisp', 'uDeriv', 'uVel']) + /* glsl */`
 #define NC ${NC}
 uniform sampler2D uQuery;
 uniform float uCascL[NC];
+uniform vec2 uWOff[NC];
 layout(location = 0) out vec4 fragColor;
-vec4 dispAt(vec2 xz) { vec4 d = vec4(0.0); ${forC(c => `d += textureLod(uDisp${c}, xz / uCascL[${c}], 0.0);`)} return d; }
+vec4 dispAt(vec2 xz) { vec4 d = vec4(0.0); ${forC(c => `d += textureLod(uDisp${c}, (xz - uWOff[${c}]) / uCascL[${c}], 0.0);`)} return d; }
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec2 goal = texelFetch(uQuery, ivec2(p.x, 0), 0).xy;
@@ -370,12 +375,12 @@ void main() {
   for (int i = 0; i < 5; i++) x0 = goal - dispAt(x0).xz;    // invert the horizontal displacement
   if (p.y == 0) {
     vec4 d = vec4(0.0);
-    ${forC(c => `d += textureLod(uDeriv${c}, x0 / uCascL[${c}], 0.0);`)}
+    ${forC(c => `d += textureLod(uDeriv${c}, (x0 - uWOff[${c}]) / uCascL[${c}], 0.0);`)}
     float J = (1.0 + d.z) * (1.0 + d.w);
     fragColor = vec4(dispAt(x0).y, d.x / max(1.0 + d.z, 0.2), d.y / max(1.0 + d.w, 0.2), J);
   } else if (p.y == 1) {
     vec4 v = vec4(0.0);
-    ${forC(c => `v += textureLod(uVel${c}, x0 / uCascL[${c}], 0.0);`)}
+    ${forC(c => `v += textureLod(uVel${c}, (x0 - uWOff[${c}]) / uCascL[${c}], 0.0);`)}
     fragColor = vec4(v.x, dispAt(x0).w, v.y, 0.0);
   } else {
     fragColor = vec4(x0, 0.0, 0.0);
@@ -385,7 +390,7 @@ const queryData = new Float32Array(MAX_PROBES * 4);
 const queryTex = new THREE.DataTexture(queryData, MAX_PROBES, 1, THREE.RGBAFormat, THREE.FloatType);
 const probeRT = target(MAX_PROBES, 3, { type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
 const probeMat = passMat(PROBE_FRAG, {
-  uQuery: { value: queryTex }, uCascL: { value: CASC_L },
+  uQuery: { value: queryTex }, uCascL: { value: CASC_L }, uWOff: { value: WAVE_OFF },
   ...Object.fromEntries(CASC_L.flatMap((_, c) => [[`uDisp${c}`, { value: DISP[c] }], [`uDeriv${c}`, { value: DERIV[c] }], [`uVel${c}`, { value: VEL[c] }]])),
 });
 const probeBuf = new Float32Array(MAX_PROBES * 3 * 4);

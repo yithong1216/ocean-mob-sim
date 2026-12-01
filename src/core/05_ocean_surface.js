@@ -21,6 +21,7 @@ function makeOceanGeometry(rings = 380, segs = 512, rMin = 0.05, rMax = 20000) {
 const OCEAN_VERT = CASC_SAMPLERS(['uDisp']) + /* glsl */`
 #define NC ${NC}
 uniform float uCascL[NC];
+uniform vec2 uWOff[NC];
 uniform vec2 uCenter;
 uniform float uLodK, uLodMin;
 out vec3 vRel;
@@ -34,7 +35,7 @@ void main() {
   float spacing = max(uLodMin, length(local) * uLodK);
   vec3 disp = vec3(0.0);
   ${forC(c => `{ float lod = log2(max(spacing / (uCascL[${c}] / ${N}.0), 1.0)) + 0.5;
-    if (lod < 8.0) disp += textureLod(uDisp${c}, xz / uCascL[${c}], lod).xyz; }`)}
+    if (lod < 8.0) disp += textureLod(uDisp${c}, (xz - uWOff[${c}]) / uCascL[${c}], lod).xyz; }`)}
   // @hook:ocean-vert-displace   (xz = lagrangian position, disp = summed FFT displacement; may be modified)
   vec3 world = vec3(xz.x + disp.x, disp.y, xz.y + disp.z);
   vRel = world - cameraPosition;
@@ -47,8 +48,10 @@ void main() {
 const OCEAN_FRAG = CASC_SAMPLERS(['uDeriv', 'uMom']) + /* glsl */`
 #define NC ${NC}
 uniform float uCascL[NC];
+uniform vec2 uWOff[NC];
 uniform samplerCube uEnv;
 uniform sampler2D uFoamTex, uFoamWorld, uRefr, uRefrDepth;
+uniform vec2 uWShift;
 uniform vec3 uSunDir, uSunE;
 uniform vec3 uWind;            // xy direction, z speed
 uniform float uTime;
@@ -97,7 +100,7 @@ void main() {
   gustN = 0.6 * gustN + 0.4 * texture(uFoamTex, mat2(0.8, -0.6, 0.6, 0.8) * xz * 0.0047).b;   // break up the 91 m tiling
   float gust = mix(0.35, 1.2, smoothstep(0.3, 0.72, gustN));
   ${forC(c => `{ float gk = ${c >= 4 ? 'gust' : c >= 3 ? 'mix(1.0, gust, 0.5)' : '1.0'};
-    vec2 uv = xz / uCascL[${c}]; vec4 dv = texture(uDeriv${c}, uv) * gk; vec4 mv = texture(uMom${c}, uv);
+    vec2 uv = (xz - uWOff[${c}]) / uCascL[${c}]; vec4 dv = texture(uDeriv${c}, uv) * gk; vec4 mv = texture(uMom${c}, uv);
     s += dv.xy; jxx += dv.z; jzz += dv.w; jxz += mv.w * gk; vec3 m3 = mv.xyz * (gk * gk);
     cov += vec3(max(m3.x - dv.x * dv.x, 0.0), max(m3.y - dv.y * dv.y, 0.0), m3.z - dv.x * dv.y); }`)}
   // @hook:ocean-frag-slopes   (add extra slope s, jxx/jzz/jxz and slope covariance cov before the normal is built)
@@ -194,11 +197,12 @@ void main() {
   float fresh = clamp((uFoamP.x - J) * uFoamP.y, 0.0, 1.0);
   float cover = clamp((max(fwl.r, fresh * (1.0 - w0 * 0.7)) + fwl.g * 0.6) * uFoamP.z, 0.0, 1.5);
   vec2 wd = uWind.xy;
-  vec2 ws = vec2(dot(xz, wd), dot(xz, vec2(-wd.y, wd.x)));
+  vec2 xw = xz - uWShift;                 // position in the water (the foam texture rides on the current)
+  vec2 ws = vec2(dot(xw, wd), dot(xw, vec2(-wd.y, wd.x)));
   float streak = texture(uFoamTex, ws * vec2(0.035, 0.11)).a;
   float freshK = clamp(fwl.g * 2.0 + fresh, 0.0, 1.0);
   cover *= mix(smoothstep(0.25, 0.75, streak) * 1.5, 1.0, freshK);
-  float pat = foamPattern(xz, uTime);
+  float pat = foamPattern(xw, uTime);
   float fw = fwidth(pat) + 0.03;
   float soft = 0.04 + 0.14 * (1.0 - clamp(cover, 0.0, 1.0));
   float fm = smoothstep(1.0 - cover - fw - soft, 1.0 - cover + fw + soft, pat);
@@ -223,7 +227,7 @@ void main() {
   }
   body += uSss.rgb * (sunE * 0.05 + ambient * 0.35) * clamp(cover, 0.0, 1.0);
   body += vec3(0.10, 0.32, 0.30) * skyUp * fwl.g * 0.35;
-  float bub = texture(uFoamTex, xz * 1.9 + vec2(0.21, 0.53)).g;
+  float bub = texture(uFoamTex, xw * 1.9 + vec2(0.21, 0.53)).g;
   vec3 foamAlb = vec3(0.82, 0.87, 0.92) * (0.78 + 0.3 * bub);
   vec3 foamAmb = skyHemi + skyN * 0.3;
   vec3 foamAmbN = mix(foamAmb, vec3(dot(foamAmb, vec3(0.2126, 0.7152, 0.0722))), 0.85);
@@ -248,8 +252,8 @@ void main() {
 }`;
 const oceanGeo = makeOceanGeometry();
 const oceanU = {
-  uCascL: { value: CASC_L }, uCenter: { value: new THREE.Vector2() }, uLodK: { value: oceanGeo.lodK }, uLodMin: { value: 0.03 },
-  uEnv: { value: envRT.texture }, uFoamTex: { value: FOAM_TEX }, uFoamWorld: { value: foamA.texture },
+  uCascL: { value: CASC_L }, uWOff: { value: WAVE_OFF }, uCenter: { value: new THREE.Vector2() }, uLodK: { value: oceanGeo.lodK }, uLodMin: { value: 0.03 },
+  uEnv: { value: envRT.texture }, uFoamTex: { value: FOAM_TEX }, uWShift: { value: WAVE_SHIFT_V }, uFoamWorld: { value: foamA.texture },
   uRefr: { value: refrRT.texture }, uRefrDepth: { value: refrRT.depthTexture },
   uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunE: { value: new THREE.Vector3(10, 10, 10) },
   uWind: { value: new THREE.Vector3(1, 0, 7) }, uTime: { value: 0 },

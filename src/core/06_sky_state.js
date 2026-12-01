@@ -1,7 +1,7 @@
 // ============================================================================
 // Sky, sun and moon state
 // ============================================================================
-const LAT = 32 * D2R, DECL = 12 * D2R;
+let LAT = 32 * D2R, DECL = 12 * D2R;          // observer latitude and solar declination (a geo feature may set them)
 const sunDir = new THREE.Vector3(), lightDir = new THREE.Vector3();
 let skyDirty = true, lutDirty = true, envTimer = 0, nightF = 0, sunElDeg = 0;
 const sunLight = new THREE.DirectionalLight(0xffffff, 3);
